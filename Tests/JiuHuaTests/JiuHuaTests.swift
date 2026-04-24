@@ -230,3 +230,107 @@ final class ICMPParserTests: XCTestCase {
         XCTAssertEqual(s.error, "no route")
     }
 }
+
+// MARK: - X509Mini
+
+final class X509MiniTests: XCTestCase {
+
+    // Known-correct UTCTime: "250415120000Z" → 2025-04-15 12:00:00 UTC.
+    // (YY >= 50 would be 19YY per RFC 5280; here YY=25 → 2025.)
+    func testUTCTimePost2000() {
+        let d = X509Mini.parseUTCTime("250415120000Z")
+        XCTAssertNotNil(d)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        XCTAssertEqual(f.string(from: d!), "2025-04-15T12:00:00Z")
+    }
+
+    // YY >= 50 → 19YY per RFC 5280.
+    func testUTCTimePre2000() {
+        let d = X509Mini.parseUTCTime("991231235959Z")
+        XCTAssertNotNil(d)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        XCTAssertEqual(f.string(from: d!), "1999-12-31T23:59:59Z")
+    }
+
+    // GeneralizedTime: 4-digit year, used for dates >= 2050.
+    func testGeneralizedTime() {
+        let d = X509Mini.parseGeneralizedTime("20500101000000Z")
+        XCTAssertNotNil(d)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        XCTAssertEqual(f.string(from: d!), "2050-01-01T00:00:00Z")
+    }
+
+    func testGeneralizedTimeWithFractionalSeconds() {
+        let d = X509Mini.parseGeneralizedTime("20260315094712.345Z")
+        XCTAssertNotNil(d)
+        // Integer seconds only; fractional ignored.
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        XCTAssertEqual(f.string(from: d!), "2026-03-15T09:47:12Z")
+    }
+
+    // Parse a canned SAN OCTET STRING contents.
+    // DER: SEQUENCE { [2] "latch.test" (10 chars), [2] "*.latch.test.app" (16 chars) }
+    //   30 1e                       SEQUENCE, 12 + 18 = 30 bytes total
+    //     82 0a  6c 61 74 63 68 2e 74 65 73 74                          [2] "latch.test"
+    //     82 10  2a 2e 6c 61 74 63 68 2e 74 65 73 74 2e 61 70 70        [2] "*.latch.test.app"
+    func testSANParseTwoDNSNames() {
+        let bytes: [UInt8] = [
+            0x30, 0x1e,
+            0x82, 0x0a, 0x6c, 0x61, 0x74, 0x63, 0x68, 0x2e, 0x74, 0x65, 0x73, 0x74,
+            0x82, 0x10, 0x2a, 0x2e, 0x6c, 0x61, 0x74, 0x63, 0x68, 0x2e, 0x74, 0x65, 0x73, 0x74,
+            0x2e, 0x61, 0x70, 0x70
+        ]
+        let sans = X509Mini.parseSANDNS(der: bytes)
+        XCTAssertEqual(sans.count, 2)
+        XCTAssertEqual(sans[0], "latch.test")
+        XCTAssertEqual(sans[1], "*.latch.test.app")
+    }
+
+    // Non-DNS SAN entries (tag != 0x82) must be skipped, not included.
+    // DER: SEQUENCE { [1] "me@example.com" (rfc822Name), [2] "api.example.com" }
+    func testSANParseIgnoresNonDNS() {
+        let bytes: [UInt8] = [
+            0x30, 0x22,
+            0x81, 0x0e, 0x6d, 0x65, 0x40, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d,
+            0x82, 0x0f, 0x61, 0x70, 0x69, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d
+        ]
+        let sans = X509Mini.parseSANDNS(der: bytes)
+        XCTAssertEqual(sans, ["api.example.com"])
+    }
+
+    // DERReader OID decoding — 2.5.29.17 (subjectAltName) is the ID
+    // we must recognize inside Extension SEQUENCEs.
+    // OID encoding of 2.5.29.17: [06 03 55 1d 11]
+    //   55 = 40*2 + 5; 1d = 29; 11 = 17 (all < 0x80 so single-byte).
+    func testOIDReaderSubjectAltName() throws {
+        let bytes: [UInt8] = [0x06, 0x03, 0x55, 0x1d, 0x11]
+        var r = DERReader(bytes: bytes)
+        let oid = try r.readOID()
+        XCTAssertEqual(oid, "2.5.29.17")
+    }
+
+    // Multi-byte OID component: 2.16.840.1.101.3.4.2.1 (SHA-256)
+    //   06 09  60 86 48 01 65 03 04 02 01
+    //   60 = 40*2 + 16 → "2.16"
+    //   86 48 → high-bit-chained: ((0x06)<<7) | 0x48 = 0x348 = 840
+    //   01 → "1"; 65 → "101"; 03 → "3"; 04 → "4"; 02 → "2"; 01 → "1"
+    func testOIDReaderMultiByteComponent() throws {
+        let bytes: [UInt8] = [0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]
+        var r = DERReader(bytes: bytes)
+        let oid = try r.readOID()
+        XCTAssertEqual(oid, "2.16.840.1.101.3.4.2.1")
+    }
+
+    func testDERLengthLongForm() throws {
+        // 0x82 0x01 0x00  → length 256 (long-form, 2-byte length)
+        let bytes: [UInt8] = [0x82, 0x01, 0x00]
+        var r = DERReader(bytes: bytes)
+        let len = try r.readLength()
+        XCTAssertEqual(len, 256)
+    }
+}
+
