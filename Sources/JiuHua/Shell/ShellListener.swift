@@ -1,0 +1,284 @@
+import Foundation
+import Network
+
+/// Remote Explorer shell — `NWListener` + per-connection line-based
+/// state machine. Runs inside the PacketTunnel extension (the NE
+/// survives app backgrounding; a listener in the main app would die
+/// on home-button press). One token authenticates a session; every
+/// subsequent line is dispatched through `ExplorerEngine`.
+///
+/// Protocol:
+///   → <banner> (server → client on accept)
+///   ← AUTH <token>\n              (client must send as first line)
+///   → +OK\n     or     -ERR …\n
+///   ← <command>\n                  (any Explorer keyword)
+///   → <header>\n\n<sections>\n$ \n (server prints result + prompt)
+///   → goodbye\n                   (client QUIT / EOF)
+///
+/// Everything is ASCII + UTF-8 text; no ANSI escapes so plain `nc`
+/// works. Clients that want fancier UX wrap this TCP port with an
+/// HTTP→TCP bridge of their own making.
+public final class ShellListener: @unchecked Sendable {
+
+    public let engine: ExplorerEngine
+    public let settings: ShellSettings
+    private let handshakeTimeoutSec: TimeInterval = 10
+    private let idleTimeoutSec: TimeInterval = 300
+
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "latch.jiuhua.shell", qos: .userInitiated)
+
+    public init(engine: ExplorerEngine, settings: ShellSettings) {
+        self.engine = engine
+        self.settings = settings
+    }
+
+    public enum StartError: Error {
+        case notEnabled
+        case invalidPort
+        case listenerFailed(String)
+    }
+
+    /// Start accepting inbound connections. Safe to call repeatedly —
+    /// `stop` first if already running.
+    public func start() throws {
+        guard settings.enabled else { throw StartError.notEnabled }
+        guard let port = NWEndpoint.Port(rawValue: settings.port) else { throw StartError.invalidPort }
+
+        let params = NWParameters.tcp
+        if settings.bind == .loopback {
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(
+                host: .ipv4(.loopback),
+                port: port
+            )
+        }
+        let l: NWListener
+        do {
+            l = try NWListener(using: params, on: port)
+        } catch {
+            throw StartError.listenerFailed("\(error)")
+        }
+
+        l.stateUpdateHandler = { _ in }
+        l.newConnectionHandler = { [weak self] conn in
+            guard let self else { conn.cancel(); return }
+            self.handleNew(conn)
+        }
+        l.start(queue: queue)
+        listener = l
+    }
+
+    public func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    // MARK: - Per-connection state machine
+
+    private func handleNew(_ conn: NWConnection) {
+        let session = ShellSession(
+            connection: conn,
+            engine: engine,
+            expectedToken: settings.token,
+            handshakeTimeoutSec: handshakeTimeoutSec,
+            idleTimeoutSec: idleTimeoutSec
+        )
+        session.start(on: queue)
+    }
+}
+
+// MARK: - ShellSession
+
+/// One accepted connection. Drives: banner → AUTH → command loop →
+/// close. No external callers — owned by `ShellListener`.
+final class ShellSession: @unchecked Sendable {
+    private let connection: NWConnection
+    private let engine: ExplorerEngine
+    private let expectedToken: String
+    private let handshakeTimeoutSec: TimeInterval
+    private let idleTimeoutSec: TimeInterval
+
+    private var authed = false
+    private var incoming = Data()
+    private var handshakeDeadline: DispatchWorkItem?
+    private var idleDeadline: DispatchWorkItem?
+    private var queue: DispatchQueue?
+
+    init(
+        connection: NWConnection,
+        engine: ExplorerEngine,
+        expectedToken: String,
+        handshakeTimeoutSec: TimeInterval,
+        idleTimeoutSec: TimeInterval
+    ) {
+        self.connection = connection
+        self.engine = engine
+        self.expectedToken = expectedToken
+        self.handshakeTimeoutSec = handshakeTimeoutSec
+        self.idleTimeoutSec = idleTimeoutSec
+    }
+
+    func start(on q: DispatchQueue) {
+        self.queue = q
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.sendBanner()
+                self.armHandshakeDeadline()
+                self.receive()
+            case .failed, .cancelled:
+                self.cleanup()
+            default: break
+            }
+        }
+        connection.start(queue: q)
+    }
+
+    // MARK: Banner + auth
+
+    private func sendBanner() {
+        let banner = """
+        latch-explorer/1.0  type 'AUTH <token>' to begin
+
+        """
+        send(banner)
+    }
+
+    private func armHandshakeDeadline() {
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, !self.authed else { return }
+            self.send("-ERR auth timeout\n")
+            self.closeAfterSend()
+        }
+        handshakeDeadline = item
+        queue?.asyncAfter(deadline: .now() + handshakeTimeoutSec, execute: item)
+    }
+
+    private func armIdleDeadline() {
+        idleDeadline?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.send("-ERR idle timeout\n")
+            self?.closeAfterSend()
+        }
+        idleDeadline = item
+        queue?.asyncAfter(deadline: .now() + idleTimeoutSec, execute: item)
+    }
+
+    // MARK: Receive loop
+
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, err in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.incoming.append(data)
+                self.drainLines()
+            }
+            if isComplete || err != nil {
+                self.cleanup()
+                return
+            }
+            self.receive()
+        }
+    }
+
+    private func drainLines() {
+        while let newlineIdx = incoming.firstIndex(of: 0x0A) {
+            // take everything up to (but not including) the LF
+            let lineData = incoming[..<newlineIdx]
+            incoming.removeSubrange(...newlineIdx)
+
+            // Strip trailing \r (CRLF-friendly)
+            var trimmed = lineData
+            if trimmed.last == 0x0D { trimmed = trimmed.dropLast() }
+            let line = String(data: trimmed, encoding: .utf8) ?? ""
+
+            if authed {
+                armIdleDeadline()
+                handleCommand(line)
+            } else {
+                handleAuthLine(line)
+            }
+        }
+    }
+
+    private func handleAuthLine(_ line: String) {
+        let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+        guard parts.count == 2, parts[0].uppercased() == "AUTH" else {
+            send("-ERR expected 'AUTH <token>'\n")
+            closeAfterSend()
+            return
+        }
+        let got = String(parts[1])
+        // constant-time compare
+        guard constantTimeEqual(got, expectedToken) else {
+            send("-ERR invalid token\n")
+            closeAfterSend()
+            return
+        }
+        authed = true
+        handshakeDeadline?.cancel()
+        armIdleDeadline()
+        send("+OK\n")
+        sendPrompt()
+    }
+
+    private func handleCommand(_ line: String) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            sendPrompt()
+            return
+        }
+        if trimmed.lowercased() == "quit" || trimmed.lowercased() == "exit" {
+            send("goodbye\n")
+            closeAfterSend()
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if let result = await self.engine.execute(trimmed) {
+                self.send(result.asPlainText())
+            } else {
+                self.send("unknown command: \(trimmed) — type 'help' for options\n\n")
+            }
+            self.sendPrompt()
+        }
+    }
+
+    private func sendPrompt() {
+        send("$ ")
+    }
+
+    // MARK: I/O helpers
+
+    private func send(_ text: String) {
+        let data = text.data(using: .utf8) ?? Data()
+        connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    private func closeAfterSend() {
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.connection.cancel()
+        })
+    }
+
+    private func cleanup() {
+        handshakeDeadline?.cancel()
+        idleDeadline?.cancel()
+    }
+
+    /// Constant-time string compare — defends against side-channel
+    /// token extraction. Both sides pad to the longer length and
+    /// XOR-accumulate.
+    private func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8), bb = Array(b.utf8)
+        let len = max(ab.count, bb.count)
+        var diff: UInt8 = UInt8(truncatingIfNeeded: (ab.count ^ bb.count))
+        for i in 0 ..< len {
+            let x: UInt8 = i < ab.count ? ab[i] : 0
+            let y: UInt8 = i < bb.count ? bb[i] : 0
+            diff |= (x ^ y)
+        }
+        return diff == 0
+    }
+}
