@@ -57,4 +57,24 @@ public extension CommandResult {
         lines.append("")
         return lines.joined(separator: "\n")
     }
+
+    /// Render as a single JSON line for the acceptance harness. The
+    /// shell switches into this mode via `MODE json`; the Mac-side
+    /// test runner pipes commands through, parses each line, and
+    /// runs assertions against the structured fields.
+    ///
+    /// Encoding errors are extremely unlikely (the type is fully
+    /// Codable and contains only String/Int/Bool/Array primitives),
+    /// but if they happen we fall back to a stub line that the
+    /// runner can still detect as an error.
+    func asJSONLine() -> String {
+        let encoder = JSONEncoder()
+        // No pretty-print; one line per result is the contract.
+        encoder.outputFormatting = .sortedKeys
+        if let data = try? encoder.encode(self),
+           let s = String(data: data, encoding: .utf8) {
+            return s
+        }
+        return "{\"header\":\"<encode_failed>\",\"isError\":true,\"sections\":[]}"
+    }
 }

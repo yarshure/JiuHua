@@ -128,6 +128,13 @@ final class ShellSession: @unchecked Sendable {
     private var idleDeadline: DispatchWorkItem?
     private var queue: DispatchQueue?
 
+    /// Output format. `text` renders human-friendly bubbles + prompt;
+    /// `json` emits one CommandResult per line with no prompt — used
+    /// by the Mac-side acceptance harness so a Python/Swift driver
+    /// can parse and assert on structured fields.
+    enum OutputMode: String { case text, json }
+    private var outputMode: OutputMode = .text
+
     /// Set by `ShellListener.handleNew` so the session can self-remove
     /// from the listener's retain map when its connection terminates.
     var onClose: (@Sendable () -> Void)?
@@ -285,22 +292,56 @@ final class ShellSession: @unchecked Sendable {
             return
         }
         if trimmed.lowercased() == "quit" || trimmed.lowercased() == "exit" {
-            send("goodbye\n")
+            send(outputMode == .json ? "{\"goodbye\":true}\n" : "goodbye\n")
             closeAfterSend()
+            return
+        }
+        // Output-mode toggle: `MODE json` / `MODE text`. Acknowledged
+        // in the *current* mode (so a JSON client can parse the
+        // ack), then subsequent results render in the new mode.
+        if trimmed.uppercased().hasPrefix("MODE ") {
+            let arg = String(trimmed.dropFirst(5)).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if let new = OutputMode(rawValue: arg) {
+                if outputMode == .json {
+                    send("{\"mode\":\"\(new.rawValue)\",\"ok\":true}\n")
+                } else {
+                    send("+OK mode=\(new.rawValue)\n")
+                }
+                outputMode = new
+                if outputMode == .text { sendPrompt() }
+                return
+            }
+            if outputMode == .json {
+                send("{\"mode\":\"\(arg)\",\"ok\":false,\"error\":\"unknown mode\"}\n")
+            } else {
+                send("-ERR unknown mode '\(arg)' (try: text | json)\n")
+                sendPrompt()
+            }
             return
         }
         Task { [weak self] in
             guard let self else { return }
             if let result = await self.engine.execute(trimmed) {
-                self.send(result.asPlainText())
+                if self.outputMode == .json {
+                    self.send(result.asJSONLine() + "\n")
+                } else {
+                    self.send(result.asPlainText())
+                }
             } else {
-                self.send("unknown command: \(trimmed) — type 'help' for options\n\n")
+                if self.outputMode == .json {
+                    self.send("{\"header\":\"unknown command: \(trimmed)\",\"isError\":true,\"sections\":[]}\n")
+                } else {
+                    self.send("unknown command: \(trimmed) — type 'help' for options\n\n")
+                }
             }
             self.sendPrompt()
         }
     }
 
+    /// Prompt is suppressed in JSON mode — every line is one
+    /// complete JSON object, no shell decoration.
     private func sendPrompt() {
+        guard outputMode == .text else { return }
         send("$ ")
     }
 
