@@ -87,7 +87,18 @@ struct HelpCommand: ExplorerCommand {
 // MARK: - Registry
 
 public enum BuiltinCommands {
+    /// Full registered set, including `scenario` (which dispatches
+    /// recursively into a sibling engine). Used by everyday callers
+    /// — chat dispatch, ShellListener, CLI.
     public static var all: [ExplorerCommand] {
+        allWithoutScenario + [ScenarioCommand()]
+    }
+
+    /// Same as `all` minus `ScenarioCommand`. `ScenarioRunner`
+    /// constructs its inner engine with this slice so a step inside
+    /// a scenario can never invoke another scenario (preventing
+    /// stack-blowing recursion).
+    public static var allWithoutScenario: [ExplorerCommand] {
         [
             PingCommand(),
             TracerouteCommand(),

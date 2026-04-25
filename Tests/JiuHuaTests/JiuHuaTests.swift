@@ -231,6 +231,157 @@ final class ICMPParserTests: XCTestCase {
     }
 }
 
+// MARK: - Scenario engine
+
+final class ScenarioTests: XCTestCase {
+
+    // Built-ins must keep their structural promises — the rule
+    // explainer and history viewer key off these.
+    func testBuiltinScenariosShape() {
+        for s in BuiltinScenarios.all {
+            XCTAssertFalse(s.name.isEmpty, "name must be non-empty")
+            XCTAssertFalse(s.target.isEmpty, "\(s.name): target must be non-empty")
+            XCTAssertGreaterThanOrEqual(s.steps.count, 3, "\(s.name): need at least 3 steps")
+            // Step ids should be unique within a scenario.
+            let ids = s.steps.map(\.id)
+            XCTAssertEqual(ids.count, Set(ids).count, "\(s.name): step ids must be unique")
+        }
+    }
+
+    func testBuiltinLookupCaseInsensitive() {
+        XCTAssertNotNil(BuiltinScenarios.lookup("teams"))
+        XCTAssertNotNil(BuiltinScenarios.lookup("TEAMS"))
+        XCTAssertNotNil(BuiltinScenarios.lookup("Zoom"))
+        XCTAssertNil(BuiltinScenarios.lookup("nonsense"))
+    }
+
+    func testCustomScenarioWiresHost() {
+        let s = BuiltinScenarios.custom(host: "api.example.com")
+        XCTAssertEqual(s.target, "api.example.com")
+        XCTAssertTrue(s.steps.allSatisfy { $0.command.contains("api.example.com") })
+    }
+
+    // Round-trip Codable so persisted runs survive struct evolution
+    // (we add fields with default values; existing runs decode fine).
+    func testScenarioRunRoundTrip() throws {
+        let scenario = BuiltinScenarios.web
+        let now = Date(timeIntervalSince1970: 1_730_000_000)
+        let result = StepResult(
+            stepID: "ping", label: "Reachability", command: "ping x 4",
+            header: "ping x · 4/4 · avg 10ms · direct",
+            sections: [.init(title: "Summary", lines: ["sent 4", "received 4"])],
+            isError: false, durationMs: 1234.5
+        )
+        let original = ScenarioRun(
+            scenario: scenario,
+            startedAt: now,
+            finishedAt: now.addingTimeInterval(12),
+            totalDurationMs: 12000,
+            results: [result],
+            timedOut: false
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(ScenarioRun.self, from: data)
+
+        XCTAssertEqual(decoded.scenario.name, original.scenario.name)
+        XCTAssertEqual(decoded.results.count, 1)
+        XCTAssertEqual(decoded.results[0].stepID, "ping")
+        XCTAssertEqual(decoded.results[0].sections.count, 1)
+        XCTAssertEqual(decoded.results[0].sections[0].lines, ["sent 4", "received 4"])
+        XCTAssertEqual(decoded.totalDurationMs, 12000)
+        XCTAssertEqual(decoded.startedAt.timeIntervalSinceReferenceDate,
+                       original.startedAt.timeIntervalSinceReferenceDate,
+                       accuracy: 0.001)
+    }
+
+    // The runner should drive every step through engine.execute and
+    // produce a StepResult for each. Use the `help` command since
+    // it always succeeds without I/O.
+    func testRunnerDispatchesAllSteps() async {
+        let scenario = Scenario(
+            name: "smoke",
+            displayName: "smoke",
+            target: "localhost",
+            steps: [
+                .init(id: "a", label: "Help A", command: "help"),
+                .init(id: "b", label: "Help B", command: "help")
+            ]
+        )
+        let engine = ExplorerEngine(host: NullExplorerHost())
+        let run = await ScenarioRunner.run(scenario, engine: engine)
+        XCTAssertEqual(run.results.count, 2)
+        XCTAssertFalse(run.timedOut)
+        XCTAssertTrue(run.allOK)
+        XCTAssertEqual(run.results[0].stepID, "a")
+        XCTAssertEqual(run.results[1].stepID, "b")
+    }
+
+    // A non-optional step that errors should abort the rest of the
+    // scenario. Optional steps don't.
+    func testRunnerAbortsOnNonOptionalFailure() async {
+        let scenario = Scenario(
+            name: "abort",
+            displayName: "abort",
+            target: "x",
+            steps: [
+                .init(id: "first", label: "First", command: "no-such-command-here"),
+                .init(id: "second", label: "Second", command: "help")
+            ]
+        )
+        let engine = ExplorerEngine(host: NullExplorerHost())
+        let run = await ScenarioRunner.run(scenario, engine: engine)
+        // First step's `engine.execute` returns nil → StepResult marked
+        // isError. Second step never runs because the first wasn't
+        // optional.
+        XCTAssertEqual(run.results.count, 1)
+        XCTAssertTrue(run.results[0].isError)
+        XCTAssertFalse(run.allOK)
+    }
+
+    // Storage round-trip: append two runs, read them back newest-first.
+    func testStorageAppendAndRecent() throws {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("jiuhua-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let s = BuiltinScenarios.web
+        let earlier = ScenarioRun(
+            scenario: s,
+            startedAt: Date(timeIntervalSince1970: 1_730_000_000),
+            finishedAt: Date(timeIntervalSince1970: 1_730_000_010),
+            totalDurationMs: 10_000, results: [], timedOut: false
+        )
+        let later = ScenarioRun(
+            scenario: s,
+            startedAt: Date(timeIntervalSince1970: 1_730_000_100),
+            finishedAt: Date(timeIntervalSince1970: 1_730_000_115),
+            totalDurationMs: 15_000, results: [], timedOut: false
+        )
+        try ScenarioStorage.append(earlier, to: tmp)
+        try ScenarioStorage.append(later, to: tmp)
+
+        let recent = ScenarioStorage.recent(in: tmp, limit: 10)
+        XCTAssertEqual(recent.count, 2)
+        // Newest first.
+        XCTAssertEqual(recent[0].totalDurationMs, 15_000)
+        XCTAssertEqual(recent[1].totalDurationMs, 10_000)
+    }
+
+    func testStorageRecentEmpty() {
+        let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("jiuhua-tests-empty-\(UUID().uuidString)", isDirectory: true)
+        let runs = ScenarioStorage.recent(in: tmp, limit: 10)
+        XCTAssertTrue(runs.isEmpty)
+    }
+}
+
 // MARK: - X509Mini
 
 final class X509MiniTests: XCTestCase {
