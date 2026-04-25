@@ -382,6 +382,117 @@ final class ScenarioTests: XCTestCase {
     }
 }
 
+// MARK: - DNSLookup wire format
+
+final class DNSLookupTests: XCTestCase {
+
+    /// A query for "example.com" type A id=0x1234 should produce the
+    /// canonical RFC 1035 wire format. Verifies length and key bytes.
+    func testEncodeAQuery() throws {
+        let data = try XCTUnwrap(DNSLookup.encodeQuery(name: "example.com", type: 1, id: 0x1234))
+        let bytes = Array(data)
+        // Header: id, flags, qdcount, ancount, nscount, arcount
+        XCTAssertEqual(bytes[0], 0x12)
+        XCTAssertEqual(bytes[1], 0x34)
+        XCTAssertEqual(bytes[2], 0x01)   // RD=1
+        XCTAssertEqual(bytes[3], 0x00)
+        XCTAssertEqual(bytes[4..<6], [0, 1])     // QDCOUNT=1
+        XCTAssertEqual(bytes[6..<8], [0, 0])
+        XCTAssertEqual(bytes[8..<10], [0, 0])
+        XCTAssertEqual(bytes[10..<12], [0, 0])
+        // QNAME: "example.com" → [7]example[3]com[0]
+        XCTAssertEqual(bytes[12], 7)
+        XCTAssertEqual(Array(bytes[13..<20]), Array("example".utf8))
+        XCTAssertEqual(bytes[20], 3)
+        XCTAssertEqual(Array(bytes[21..<24]), Array("com".utf8))
+        XCTAssertEqual(bytes[24], 0)
+        // QTYPE=1 (A), QCLASS=1 (IN)
+        XCTAssertEqual(bytes[25..<27], [0, 1])
+        XCTAssertEqual(bytes[27..<29], [0, 1])
+    }
+
+    func testEncodeRejectsOversizedLabel() {
+        let huge = String(repeating: "a", count: 64)
+        XCTAssertNil(DNSLookup.encodeQuery(name: huge, type: 1, id: 1))
+    }
+
+    /// Canned response: id=0x1234, RD=1 RA=1, qd=1 an=1.
+    /// Question: example.com A IN
+    /// Answer: pointer to offset 12, type A, class IN, TTL=300, RDLEN=4, RDATA=93.184.216.34
+    func testParseSingleAResponse() {
+        var p: [UInt8] = []
+        p += [0x12, 0x34]                 // id
+        p += [0x81, 0x80]                 // flags: response, RD, RA, NOERROR
+        p += [0, 1, 0, 1, 0, 0, 0, 0]     // qd=1 an=1 ns=0 ar=0
+        // Question
+        p += [7] + Array("example".utf8)
+        p += [3] + Array("com".utf8)
+        p += [0]
+        p += [0, 1, 0, 1]                 // QTYPE=A, QCLASS=IN
+        // Answer — name pointer to offset 12 (start of QNAME)
+        p += [0xC0, 0x0C]
+        p += [0, 1]                       // type A
+        p += [0, 1]                       // class IN
+        p += [0, 0, 0x01, 0x2C]           // TTL=300
+        p += [0, 4]                       // RDLENGTH=4
+        p += [93, 184, 216, 34]           // RDATA
+
+        let parsed = DNSLookup.parseResponse(bytes: p, expectedID: 0x1234)
+        XCTAssertNil(parsed.error)
+        XCTAssertEqual(parsed.rcode, "NOERROR")
+        XCTAssertEqual(parsed.records.count, 1)
+        XCTAssertEqual(parsed.records[0].type, "A")
+        XCTAssertEqual(parsed.records[0].value, "93.184.216.34")
+        XCTAssertEqual(parsed.records[0].ttl, 300)
+    }
+
+    func testParseMultipleARecords() {
+        var p: [UInt8] = []
+        p += [0xAB, 0xCD, 0x81, 0x80]
+        p += [0, 1, 0, 2, 0, 0, 0, 0]
+        // QName: "x.io"
+        p += [1] + Array("x".utf8) + [2] + Array("io".utf8) + [0]
+        p += [0, 1, 0, 1]
+        // Two A answers, both pointer-to-12
+        for ip in [[1, 2, 3, 4], [5, 6, 7, 8]] {
+            p += [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]
+            p += ip.map { UInt8($0) }
+        }
+        let parsed = DNSLookup.parseResponse(bytes: p, expectedID: 0xABCD)
+        XCTAssertNil(parsed.error)
+        XCTAssertEqual(parsed.records.map(\.value), ["1.2.3.4", "5.6.7.8"])
+    }
+
+    func testParseRejectsIDMismatch() {
+        var p: [UInt8] = [0xFF, 0xFF, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]
+        p += [0]
+        let parsed = DNSLookup.parseResponse(bytes: p, expectedID: 0x1234)
+        XCTAssertEqual(parsed.error, "id mismatch")
+        XCTAssertTrue(parsed.records.isEmpty)
+    }
+
+    func testParseNXDomain() {
+        // NXDOMAIN: rcode=3, no answers
+        let p: [UInt8] = [
+            0x00, 0x01, 0x81, 0x83,      // flags 0x8183 = response + RD + RA + NXDOMAIN
+            0, 1, 0, 0, 0, 0, 0, 0,
+            // QName "nope"
+            4, UInt8(ascii: "n"), UInt8(ascii: "o"), UInt8(ascii: "p"), UInt8(ascii: "e"),
+            0, 0, 1, 0, 1
+        ]
+        let parsed = DNSLookup.parseResponse(bytes: p, expectedID: 1)
+        XCTAssertEqual(parsed.rcode, "NXDOMAIN")
+        XCTAssertTrue(parsed.records.isEmpty)
+    }
+
+    func testSkipNameHandlesPointer() {
+        // 0xC0 0x0C in a buffer should skip past the 2-byte pointer.
+        let p: [UInt8] = [0, 0, 0, 0, 0xC0, 0x0C, 0xFF]
+        let after = DNSLookup.skipName(bytes: p, at: 4)
+        XCTAssertEqual(after, 6)
+    }
+}
+
 // MARK: - X509Mini
 
 final class X509MiniTests: XCTestCase {

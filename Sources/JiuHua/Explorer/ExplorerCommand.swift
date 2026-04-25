@@ -104,6 +104,7 @@ public enum BuiltinCommands {
             TracerouteCommand(),
             TLSCommand(),
             NcCommand(),
+            NslookCommand(),
             NetCheckCommand(),
             EdgeCommand(),
             RouteCommand(),
