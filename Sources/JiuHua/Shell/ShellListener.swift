@@ -1,5 +1,10 @@
 import Foundation
 import Network
+import OSLog
+
+private extension Logger {
+    static let shell = Logger(subsystem: "change.latch.jiuhua", category: "shell")
+}
 
 /// Remote Explorer shell — `NWListener` + per-connection line-based
 /// state machine. Runs inside the PacketTunnel extension (the NE
@@ -27,6 +32,15 @@ public final class ShellListener: @unchecked Sendable {
 
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "latch.jiuhua.shell", qos: .userInitiated)
+
+    /// Strong refs to in-flight sessions keyed by their object
+    /// identity. NWConnection's stateUpdateHandler is `[weak self]`;
+    /// without us retaining the session here, `handleNew` returns,
+    /// the local `session` dealloc'd, and the .ready handler never
+    /// fires (TCP accepts but no banner ever lands). Sessions self-
+    /// remove via `onClose` when the connection terminates.
+    private var sessions: [ObjectIdentifier: ShellSession] = [:]
+    private let sessionsLock = NSLock()
 
     public init(engine: ExplorerEngine, settings: ShellSettings) {
         self.engine = engine
@@ -83,6 +97,16 @@ public final class ShellListener: @unchecked Sendable {
             handshakeTimeoutSec: handshakeTimeoutSec,
             idleTimeoutSec: idleTimeoutSec
         )
+        let key = ObjectIdentifier(session)
+        sessionsLock.lock()
+        sessions[key] = session
+        sessionsLock.unlock()
+        session.onClose = { [weak self] in
+            guard let self else { return }
+            self.sessionsLock.lock()
+            self.sessions.removeValue(forKey: key)
+            self.sessionsLock.unlock()
+        }
         session.start(on: queue)
     }
 }
@@ -103,6 +127,10 @@ final class ShellSession: @unchecked Sendable {
     private var handshakeDeadline: DispatchWorkItem?
     private var idleDeadline: DispatchWorkItem?
     private var queue: DispatchQueue?
+
+    /// Set by `ShellListener.handleNew` so the session can self-remove
+    /// from the listener's retain map when its connection terminates.
+    var onClose: (@Sendable () -> Void)?
 
     init(
         connection: NWConnection,
@@ -128,6 +156,10 @@ final class ShellSession: @unchecked Sendable {
                 self.armHandshakeDeadline()
                 self.receive()
             case .failed, .cancelled:
+                // Sole site that releases the listener's strong ref.
+                // Both `gracefulClose` (peer half-close / explicit
+                // close) and `closeAfterSend` (auth fail) eventually
+                // route here via NWConnection.cancel() → .cancelled.
                 self.cleanup()
             default: break
             }
@@ -174,12 +206,35 @@ final class ShellSession: @unchecked Sendable {
                 self.incoming.append(data)
                 self.drainLines()
             }
-            if isComplete || err != nil {
-                self.cleanup()
+            if let err {
+                Logger.shell.notice("recv error: \(err.debugDescription)")
+                self.connection.cancel()      // → .cancelled → cleanup
+                return
+            }
+            if isComplete {
+                // Peer half-closed (`echo … | nc -w 5` does this as
+                // soon as stdin EOF). Stop reading, but keep the send
+                // side open until in-flight writes (banner / +OK /
+                // command output) flush, then send our own FIN. The
+                // .cancelled state callback releases retention.
+                self.gracefulClose()
                 return
             }
             self.receive()
         }
+    }
+
+    /// Flush in-flight sends, then close. Used when the peer
+    /// half-closes or we voluntarily end an authenticated session.
+    private func gracefulClose() {
+        connection.send(
+            content: nil,
+            contentContext: .finalMessage,
+            isComplete: true,
+            completion: .contentProcessed { [weak self] _ in
+                self?.connection.cancel()
+            }
+        )
     }
 
     private func drainLines() {
@@ -265,6 +320,8 @@ final class ShellSession: @unchecked Sendable {
     private func cleanup() {
         handshakeDeadline?.cancel()
         idleDeadline?.cancel()
+        onClose?()
+        onClose = nil
     }
 
     /// Constant-time string compare — defends against side-channel
