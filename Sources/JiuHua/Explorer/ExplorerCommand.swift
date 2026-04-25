@@ -108,7 +108,8 @@ public enum BuiltinCommands {
             NetCheckCommand(),
             EdgeCommand(),
             RouteCommand(),
-            LsCommand()
+            LsCommand(),
+            MockCommand()
         ]
     }
 }
