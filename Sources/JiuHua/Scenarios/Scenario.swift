@@ -123,13 +123,21 @@ public struct ScenarioRun: Codable, Sendable {
     /// steps completed. Partial results are still returned.
     public let timedOut: Bool
 
-    public init(scenario: Scenario, startedAt: Date, finishedAt: Date, totalDurationMs: Double, results: [StepResult], timedOut: Bool) {
+    /// Verdict produced by an `Explainer` over this run's results.
+    /// Optional so historical JSONL written before the explainer
+    /// landed (D4-6) still decodes — the field defaults to `nil`
+    /// when missing. Modern runs always populate it via
+    /// `ScenarioRunner.run(_:engine:explainer:)`.
+    public let verdict: Verdict?
+
+    public init(scenario: Scenario, startedAt: Date, finishedAt: Date, totalDurationMs: Double, results: [StepResult], timedOut: Bool, verdict: Verdict? = nil) {
         self.scenario = scenario
         self.startedAt = startedAt
         self.finishedAt = finishedAt
         self.totalDurationMs = totalDurationMs
         self.results = results
         self.timedOut = timedOut
+        self.verdict = verdict
     }
 
     /// Convenience: did every step succeed?

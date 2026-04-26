@@ -132,11 +132,38 @@ struct ScenarioCommand: ExplorerCommand {
             sections.append(.init(title: "Skipped", lines: missed))
         }
 
-        sections.append(.init(title: "Result", lines: [
-            "No verdict yet — RuleExplainer comes in D4-6.",
-            "Saved to <group>/scenarios/. Replay via `scenario history`."
+        if let verdict = run.verdict {
+            sections.append(.init(title: "Verdict", lines: verdictLines(verdict)))
+        }
+
+        sections.append(.init(title: "Saved", lines: [
+            "<group>/scenarios/. Replay via `scenario history`."
         ]))
 
         return CommandResult(header: header, sections: sections)
+    }
+
+    /// Render a `Verdict` as the rendered Verdict section content. We
+    /// keep the layout tight (per "Explain, not display" — one-line
+    /// summary, ≤ 3 evidence rows, one recommendation, score on the
+    /// rim) so the chat bubble stays scannable.
+    private func verdictLines(_ verdict: Verdict) -> [String] {
+        var lines: [String] = []
+        let scoreBadge: String
+        if verdict.qualityScore >= 80 { scoreBadge = "✓" }
+        else if verdict.qualityScore >= 50 { scoreBadge = "⚠" }
+        else { scoreBadge = "✗" }
+        lines.append("\(scoreBadge) score \(verdict.qualityScore)/100  ·  root: \(verdict.rootCause)")
+        lines.append(verdict.summary)
+
+        if !verdict.evidence.isEmpty {
+            lines.append("Evidence:")
+            for e in verdict.evidence {
+                lines.append("  \(e.severity.glyph) \(e.detail)")
+            }
+        }
+
+        lines.append("→ \(verdict.recommendation)")
+        return lines
     }
 }
