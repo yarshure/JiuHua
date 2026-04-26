@@ -21,6 +21,14 @@ public enum SessionAggregator {
         // to-last tick of each in-flight session).
         var prevTick: [String: (up: Int64, down: Int64, dur: Double)] = [:]
 
+        // Reuse one parser across all entries — ISO8601DateFormatter
+        // is heavy to construct but cheap to call in a loop.
+        let isoParser: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+
         for entry in entries {
             let meta = entry.metadata
 
@@ -36,6 +44,11 @@ public enum SessionAggregator {
                 s.transport = meta["transport"] ?? s.transport
                 s.ip = meta["remote_ip"] ?? meta["destination_address"] ?? s.ip
                 s.vpnSessionStartedAt = entry.vpnSessionStartedAt ?? s.vpnSessionStartedAt
+                // Preserve the wall-clock arrival time of session.open
+                // — primary sort key for the dashboard tables, so row
+                // order is stable regardless of which order the
+                // aggregator visits entries.
+                if s.startedAt == nil { s.startedAt = isoParser.date(from: entry.ts) }
                 if s.domain == nil, let domains = meta["domains"], !domains.isEmpty {
                     s.domain = firstDomain(domains)
                 }
@@ -166,18 +179,29 @@ public enum SessionAggregator {
         return sessions
     }
 
-    /// Sort helper: most-recently-closed first, falling back to
-    /// VPN-session-started-at as a stable tiebreaker so ongoing sessions
-    /// (no close yet) sort by when they were observed.
+    /// Sort helper: newest-started first. Uses the per-session
+    /// `startedAt` (parsed from `session.open`'s `ts` by the
+    /// aggregator) as a stable, monotonically-increasing key —
+    /// previously the sort fell back to `vpnSessionStartedAt` which
+    /// is identical for every session within a single tunnel
+    /// uptime, making the row order non-deterministic during high
+    /// traffic. Sessions missing `startedAt` (malformed timestamp)
+    /// fall to the bottom in arbitrary order, but that's a no-op in
+    /// practice since both Nobel and Everest emit ISO8601 ts.
     public static func sortedByRecency(_ sessions: [SessionSummary]) -> [SessionSummary] {
         sessions.sorted { lhs, rhs in
-            // Prefer duration-bearing rows above ongoing ones — but if both
-            // are ongoing or both are closed, fall back to VPN-session
-            // start as the cheap stable key.
-            let lhsClosed = lhs.durationSeconds != nil
-            let rhsClosed = rhs.durationSeconds != nil
-            if lhsClosed != rhsClosed { return !lhsClosed && rhsClosed ? true : false }
-            return (lhs.vpnSessionStartedAt ?? "") > (rhs.vpnSessionStartedAt ?? "")
+            switch (lhs.startedAt, rhs.startedAt) {
+            case let (l?, r?):
+                return l > r
+            case (.some, .none):
+                return true
+            case (.none, .some):
+                return false
+            case (.none, .none):
+                // Tie-break on sessionID so the order is at least
+                // deterministic across runs.
+                return lhs.sessionID > rhs.sessionID
+            }
         }
     }
 

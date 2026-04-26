@@ -98,6 +98,12 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
     public var connectLatencyMS: Double?
     public var firstByteLatencyMS: Double?
     public var vpnSessionStartedAt: String?
+    /// Wall-clock timestamp of this flow's `session.open` event,
+    /// parsed from `EventLogEntry.ts`. Used as the primary sort key
+    /// for the dashboard's Active / History tables so row order
+    /// matches request arrival order. Stays nil for malformed
+    /// timestamps.
+    public var startedAt: Date?
     public var didSucceed: Bool
     public var bytesUp: Int64
     public var bytesDown: Int64
@@ -125,6 +131,7 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
         self.connectLatencyMS = nil
         self.firstByteLatencyMS = nil
         self.vpnSessionStartedAt = nil
+        self.startedAt = nil
         self.didSucceed = false
         self.bytesUp = 0
         self.bytesDown = 0
