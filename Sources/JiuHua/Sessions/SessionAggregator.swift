@@ -13,6 +13,13 @@ public enum SessionAggregator {
     /// most-recent close, or by open time descending).
     public static func aggregate(entries: [EventLogEntry]) -> [String: SessionSummary] {
         var sessions: [String: SessionSummary] = [:]
+        // Per-session previous-tick state for instantaneous speed
+        // calculation. Reset on each aggregate() call (which is fine
+        // for the typical use — the model re-runs aggregate over the
+        // whole entries buffer on each rebuild, so the prevTick map
+        // gets rebuilt from scratch and ends up holding the second-
+        // to-last tick of each in-flight session).
+        var prevTick: [String: (up: Int64, down: Int64, dur: Double)] = [:]
 
         for entry in entries {
             let meta = entry.metadata
@@ -104,17 +111,50 @@ public enum SessionAggregator {
                 if s.domain == nil, let domains = meta["domains"] {
                     s.domain = firstDomain(domains)
                 }
-                if let up = Int64(meta["total_up_bytes"] ?? "") { s.bytesUp = max(s.bytesUp, up) }
-                if let down = Int64(meta["total_down_bytes"] ?? "") { s.bytesDown = max(s.bytesDown, down) }
-                if let dur = Double(meta["duration_seconds"] ?? "") { s.durationSeconds = dur }
+                let cumUp = Int64(meta["total_up_bytes"] ?? "") ?? s.bytesUp
+                let cumDown = Int64(meta["total_down_bytes"] ?? "") ?? s.bytesDown
+                let cumDur = Double(meta["duration_seconds"] ?? "")
+                if cumUp > s.bytesUp { s.bytesUp = cumUp }
+                if cumDown > s.bytesDown { s.bytesDown = cumDown }
                 if s.proxy == nil, let decision = meta["decision"], !decision.isEmpty {
                     s.proxy = proxyName(from: decision)
                 }
-                if entry.event == "session.close" {
-                    if let reason = meta["reason"], !reason.isEmpty { s.closedReason = reason }
+                switch entry.event {
+                case "session.tick":
+                    // Instantaneous speed from delta against last
+                    // tick. `duration_seconds` is cumulative, so
+                    // `cur.dur - prev.dur` is the exact tick
+                    // interval.
+                    if let dur = cumDur, let prev = prevTick[sessionID] {
+                        let dt = dur - prev.dur
+                        if dt > 0 {
+                            s.currentSpeedUpBPS = max(0, Double(cumUp - prev.up)) / dt
+                            s.currentSpeedDownBPS = max(0, Double(cumDown - prev.down)) / dt
+                        }
+                    }
+                    if let dur = cumDur {
+                        prevTick[sessionID] = (cumUp, cumDown, dur)
+                    }
+                    // NB: do NOT set durationSeconds on tick — that's
+                    // the "session is closed" signal that drives the
+                    // Active vs History split (`isActive` checks
+                    // durationSeconds == nil).
+                case "session.close":
+                    if let dur = cumDur, dur > 0 {
+                        s.durationSeconds = dur
+                        // Final speed = average over the whole flow.
+                        s.currentSpeedUpBPS = Double(cumUp) / dur
+                        s.currentSpeedDownBPS = Double(cumDown) / dur
+                    }
+                    if let reason = meta["reason"], !reason.isEmpty {
+                        s.closedReason = reason
+                    }
                     let failureKeywords = ["error", "timeout", "reset", "refused"]
                     let lc = (meta["reason"] ?? "").lowercased()
                     s.didSucceed = !failureKeywords.contains(where: lc.contains)
+                    prevTick[sessionID] = nil
+                default:
+                    break
                 }
                 sessions[sessionID] = s
 

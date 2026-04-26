@@ -103,8 +103,18 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
     public var bytesDown: Int64
     public var durationSeconds: Double?
     public var closedReason: String?
+    /// Instantaneous up-link speed in bytes/sec, computed from the
+    /// delta between the last two `session.tick` events. Stays at
+    /// nil until at least two ticks have arrived.
+    public var currentSpeedUpBPS: Double?
+    /// Same as `currentSpeedUpBPS` for the down-link.
+    public var currentSpeedDownBPS: Double?
 
     public var id: String { sessionID }
+
+    /// `true` while we haven't seen a `session.close` for this flow.
+    /// Drives the Active vs History tab split in the dashboard.
+    public var isActive: Bool { durationSeconds == nil && closedReason == nil }
 
     public init(sessionID: String) {
         self.sessionID = sessionID
@@ -120,5 +130,7 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
         self.bytesDown = 0
         self.durationSeconds = nil
         self.closedReason = nil
+        self.currentSpeedUpBPS = nil
+        self.currentSpeedDownBPS = nil
     }
 }
