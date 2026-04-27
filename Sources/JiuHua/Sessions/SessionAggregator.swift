@@ -55,6 +55,17 @@ public enum SessionAggregator {
                 if s.proxy == nil, let decision = meta["decision"], !decision.isEmpty {
                     s.proxy = proxyName(from: decision)
                 }
+                // Source endpoint of the inbound dial (Nobel listener path).
+                if let cip = meta["client_ip"], !cip.isEmpty { s.clientIP = cip }
+                if let cport = meta["client_port"], let n = UInt16(cport) {
+                    s.clientPort = n
+                }
+                // Mac-only process attribution (libproc lookup keyed
+                // on client_port). Absent on iOS/tvOS or when the
+                // resolver couldn't find a matching socket fd.
+                if let pp = meta["process_path"], !pp.isEmpty { s.processPath = pp }
+                if let pn = meta["process_name"], !pn.isEmpty { s.processName = pn }
+                if let bid = meta["bundle_id"], !bid.isEmpty { s.bundleID = bid }
                 sessions[sessionID] = s
 
             case "bridge.session.linked":

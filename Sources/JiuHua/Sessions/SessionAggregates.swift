@@ -116,6 +116,22 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
     /// Same as `currentSpeedUpBPS` for the down-link.
     public var currentSpeedDownBPS: Double?
 
+    /// Source endpoint of the inbound dial — populated from the
+    /// listener side. Loopback addr+port for Mac/iOS Lite (system proxy
+    /// dial), LAN addr+port for clients dialing an Apple TV gateway.
+    /// nil for events emitted by Everest's lwIP path.
+    public var clientIP: String?
+    public var clientPort: UInt16?
+
+    /// Mac-only enrichment: which app/process owns the loopback dial.
+    /// Populated by the libproc resolver wired into Nobel's
+    /// `SessionLifecycleObserver.processResolver` at NobelService.start.
+    /// nil on iOS/tvOS, on Apple TV peer-mirrored sessions, and on
+    /// macOS sessions whose owner has already exited before we scan.
+    public var processPath: String?
+    public var processName: String?
+    public var bundleID: String?
+
     public var id: String { sessionID }
 
     /// `true` while we haven't seen a `session.close` for this flow.
@@ -139,5 +155,10 @@ public struct SessionSummary: Equatable, Sendable, Identifiable {
         self.closedReason = nil
         self.currentSpeedUpBPS = nil
         self.currentSpeedDownBPS = nil
+        self.clientIP = nil
+        self.clientPort = nil
+        self.processPath = nil
+        self.processName = nil
+        self.bundleID = nil
     }
 }
