@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Security
 
@@ -76,3 +77,5 @@ public struct ShellSettings: Codable, Sendable, Equatable {
         return (try? data.write(to: url, options: .atomic)) != nil
     }
 }
+
+#endif // canImport(Network)

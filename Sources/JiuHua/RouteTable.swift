@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Darwin
 import Foundation
 
@@ -450,3 +451,5 @@ public enum RouteTable {
         return out
     }
 }
+
+#endif // canImport(Network)

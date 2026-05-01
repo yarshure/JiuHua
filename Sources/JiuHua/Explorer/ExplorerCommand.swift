@@ -98,8 +98,18 @@ public enum BuiltinCommands {
     /// constructs its inner engine with this slice so a step inside
     /// a scenario can never invoke another scenario (preventing
     /// stack-blowing recursion).
+    ///
+    /// Network-touching commands (ping / traceroute / tls / nc /
+    /// nslook / net / edge / route) are gated behind
+    /// `canImport(Network)` because their implementations rely on
+    /// `Network.framework` / `Security` / Darwin sysctl. On
+    /// Linux/Windows/Android we expose only the always-portable
+    /// commands (`ls`, `mock`); the rest land as those platforms get
+    /// NIO/POSIX implementations.
     public static var allWithoutScenario: [ExplorerCommand] {
-        [
+        let portable: [ExplorerCommand] = [LsCommand(), MockCommand()]
+        #if canImport(Network)
+        let networkBound: [ExplorerCommand] = [
             PingCommand(),
             TracerouteCommand(),
             TLSCommand(),
@@ -108,8 +118,10 @@ public enum BuiltinCommands {
             NetCheckCommand(),
             EdgeCommand(),
             RouteCommand(),
-            LsCommand(),
-            MockCommand()
         ]
+        return networkBound + portable
+        #else
+        return portable
+        #endif
     }
 }

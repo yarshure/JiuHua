@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Network
 
@@ -373,3 +374,5 @@ final class NetConnectTiming: @unchecked Sendable {
         return Snapshot(connectAt: _connectAt, firstByteAt: _firstByteAt, sentBytes: _sentBytes)
     }
 }
+
+#endif // canImport(Network)

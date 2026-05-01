@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 
 /// `nslook <host> [-s <server>] [-4|-6|-any]` — DNS resolution.
@@ -119,3 +120,5 @@ struct NslookCommand: ExplorerCommand {
         return sections
     }
 }
+
+#endif // canImport(Network)

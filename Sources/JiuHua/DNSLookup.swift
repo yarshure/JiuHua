@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Darwin
 import Foundation
 import Network
@@ -412,3 +413,5 @@ private final class DNSCompletionLatch: @unchecked Sendable {
         return true
     }
 }
+
+#endif // canImport(Network)

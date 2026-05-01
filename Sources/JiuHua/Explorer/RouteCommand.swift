@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 
 struct RouteCommand: ExplorerCommand {
@@ -51,3 +52,5 @@ struct RouteCommand: ExplorerCommand {
 
     private enum Mode { case all, ipv4, ipv6, defaultOnly }
 }
+
+#endif // canImport(Network)

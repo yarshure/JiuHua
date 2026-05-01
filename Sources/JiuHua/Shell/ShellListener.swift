@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Network
 import OSLog
@@ -380,3 +381,5 @@ final class ShellSession: @unchecked Sendable {
         return diff == 0
     }
 }
+
+#endif // canImport(Network)

@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 
 // Net diagnostic commands — ping / traceroute / tls / net / edge.
@@ -275,3 +276,5 @@ struct EdgeCommand: ExplorerCommand {
         }
     }
 }
+
+#endif // canImport(Network)

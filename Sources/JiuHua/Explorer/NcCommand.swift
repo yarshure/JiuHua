@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 
 /// `nc <host> <port> [-u] [-t] [-4|-6] ["payload"]`
@@ -163,3 +164,5 @@ struct NcCommand: ExplorerCommand {
         return sections
     }
 }
+
+#endif // canImport(Network)

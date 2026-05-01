@@ -384,6 +384,7 @@ final class ScenarioTests: XCTestCase {
 
 // MARK: - DNSLookup wire format
 
+#if canImport(Network)
 final class DNSLookupTests: XCTestCase {
 
     /// A query for "example.com" type A id=0x1234 should produce the
@@ -492,6 +493,7 @@ final class DNSLookupTests: XCTestCase {
         XCTAssertEqual(after, 6)
     }
 }
+#endif // canImport(Network)
 
 // MARK: - X509Mini
 

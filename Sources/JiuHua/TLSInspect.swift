@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Foundation
 import Network
 import Security
@@ -434,3 +435,5 @@ final class InspectState: @unchecked Sendable {
         return (chain, trusted, trustError, verifyAt)
     }
 }
+
+#endif // canImport(Network)
