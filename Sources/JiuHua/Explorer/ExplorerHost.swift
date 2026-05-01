@@ -26,6 +26,50 @@ public protocol ExplorerHost: Sendable {
     /// Memory the NE process reports (via RPC from the app's side,
     /// or direct mach_task_info on the NE's side). Nil if unreachable.
     var tunnelMemoryBytes: UInt64? { get async }
+
+    /// Optional: lets the `service` chat command flip the local
+    /// listener (start / stop / status). Used for cross-machine
+    /// remote control via `ShellListener` — a paired Mac can run
+    /// `service start` to bring up a remote machine's proxy without
+    /// physical access. Nil for hosts that don't run a service
+    /// (CLI, tests, the iOS share-extension).
+    var serviceController: ServiceController? { get async }
+}
+
+extension ExplorerHost {
+    /// Default-nil so existing hosts keep compiling without
+    /// adopting the new property. Adopters return a real
+    /// `ServiceController` to opt into remote-control via shell.
+    public var serviceController: ServiceController? { get async { nil } }
+}
+
+/// Lifecycle handle for the local listener service. Implementers
+/// wire it to their platform's listener (LiteProxyController on
+/// Mac, VPNManager on iOS). All methods async so platforms whose
+/// start/stop are async-by-nature don't have to fake it.
+public protocol ServiceController: Sendable {
+    /// Snapshot — running, when it started, listener label.
+    var status: ServiceStatus { get async }
+    /// Bring the listener up. Idempotent — start while running is
+    /// a no-op (returns the existing status).
+    func start() async throws
+    /// Tear the listener down. Idempotent — stop while idle is a
+    /// no-op.
+    func stop() async throws
+}
+
+public struct ServiceStatus: Sendable, Equatable {
+    public let isRunning: Bool
+    public let startedAt: Date?
+    /// Free-form label like "http://127.0.0.1:4591" / "NEPacketTunnel".
+    /// Surfaced to the user; not parsed by the protocol.
+    public let endpoint: String?
+
+    public init(isRunning: Bool, startedAt: Date? = nil, endpoint: String? = nil) {
+        self.isRunning = isRunning
+        self.startedAt = startedAt
+        self.endpoint = endpoint
+    }
 }
 
 /// Bare-bones host impl for isolated / CLI / test contexts — everything
@@ -38,4 +82,5 @@ public struct NullExplorerHost: ExplorerHost {
     public var vpnConnectedSince: Date? { get async { nil } }
     public var vpnIsConnected: Bool { get async { false } }
     public var tunnelMemoryBytes: UInt64? { get async { nil } }
+    public var serviceController: ServiceController? { get async { nil } }
 }

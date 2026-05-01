@@ -107,7 +107,11 @@ public enum BuiltinCommands {
     /// commands (`ls`, `mock`); the rest land as those platforms get
     /// NIO/POSIX implementations.
     public static var allWithoutScenario: [ExplorerCommand] {
-        let portable: [ExplorerCommand] = [LsCommand(), MockCommand()]
+        let portable: [ExplorerCommand] = [
+            LsCommand(),
+            MockCommand(),
+            ServiceCommand(),
+        ]
         #if canImport(Network)
         let networkBound: [ExplorerCommand] = [
             PingCommand(),
