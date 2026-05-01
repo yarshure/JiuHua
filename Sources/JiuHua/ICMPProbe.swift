@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Darwin
 import Foundation
 
@@ -554,3 +555,5 @@ extension ICMPProbe.PingSummary {
         )
     }
 }
+
+#endif // canImport(Network)

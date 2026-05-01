@@ -1,6 +1,7 @@
 import XCTest
 @testable import JiuHua
 
+#if canImport(Network)
 final class ICMPParserTests: XCTestCase {
 
     // MARK: - Checksum
@@ -230,6 +231,7 @@ final class ICMPParserTests: XCTestCase {
         XCTAssertEqual(s.error, "no route")
     }
 }
+#endif // canImport(Network) — ICMPParserTests references ICMPProbe (Apple-only)
 
 // MARK: - Scenario engine
 

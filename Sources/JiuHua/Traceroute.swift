@@ -1,3 +1,4 @@
+#if canImport(Network)
 import Darwin
 import Foundation
 
@@ -190,3 +191,5 @@ extension Traceroute.TraceSummary {
         )
     }
 }
+
+#endif // canImport(Network)

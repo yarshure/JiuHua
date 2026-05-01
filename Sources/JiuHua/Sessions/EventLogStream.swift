@@ -79,23 +79,35 @@ public actor EventLogStream {
     private let eventFile: URL
     private var readOffset: Int64 = 0
     private var continuations: [UUID: AsyncStream<EventLogEntry>.Continuation] = [:]
+    // Live-update file watcher uses Apple-only Dispatch types
+    // (`DispatchSourceFileSystemObject`, `O_EVTONLY`). On non-Apple
+    // platforms `register` / `unregister` no-op the watcher arming
+    // and subscribers only see the initial snapshot until inotify
+    // (Linux) / ReadDirectoryChangesW (Windows) ports land.
+    #if canImport(Darwin)
     private var watcher: DispatchSourceFileSystemObject?
     private var watchedFD: Int32 = -1
+    #endif
 
     private func register(id: UUID, continuation: AsyncStream<EventLogEntry>.Continuation) {
         continuations[id] = continuation
+        #if canImport(Darwin)
         if watcher == nil {
             startWatching()
         }
+        #endif
     }
 
     private func unregister(id: UUID) {
         continuations[id] = nil
+        #if canImport(Darwin)
         if continuations.isEmpty {
             stopWatching()
         }
+        #endif
     }
 
+    #if canImport(Darwin)
     private func startWatching() {
         let path = eventFile.path
         let fd = open(path, O_EVTONLY)
@@ -133,6 +145,7 @@ public actor EventLogStream {
             watchedFD = -1
         }
     }
+    #endif // canImport(Darwin)
 
     private func drainAppendedBytes() {
         let attrs = try? FileManager.default.attributesOfItem(atPath: eventFile.path)
